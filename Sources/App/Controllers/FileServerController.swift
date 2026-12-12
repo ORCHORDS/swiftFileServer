@@ -29,11 +29,13 @@ struct FileServerController {
       throw Abort(.badRequest)
     }
 
-    guard let safeName = sanitizedFileName(fileName) else {
+    guard let filePath = self.uploadPath(
+      for: fileName,
+      in: req.application.uploadsDir()
+    ) else {
       throw Abort(.badRequest)
     }
     
-    let filePath = req.application.uploadsDir() + safeName
     return req.application.fileio.openFile(
       path: filePath,
       mode: .write,
@@ -65,15 +67,19 @@ struct FileServerController {
     }
   }
 
-  /// A name that can only ever land inside the uploads directory: no path
-  /// separators and no parent references. The download side is already safe
-  /// because it only serves names that exist in the directory listing.
-  static func sanitizedFileName(_ name: String) -> String? {
-    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return nil }
-    guard !trimmed.contains("/"), !trimmed.contains("\\") else { return nil }
-    guard !trimmed.contains("..") else { return nil }
-    guard trimmed != "." else { return nil }
-    return trimmed
+  /// Canonicalizes `name` against `uploadsDir` and returns it only when it lands
+  /// directly inside that directory, so `report..pdf` is kept while `..`, `.`,
+  /// `../../etc/passwd` and `nested/file.txt` are refused. The name is used
+  /// exactly as given: no trimming, so a name is never silently renamed.
+  static func uploadPath(for name: String, in uploadsDir: String) -> String? {
+    guard !name.isEmpty, !name.contains("\0") else { return nil }
+
+    let root = URL(fileURLWithPath: uploadsDir).standardizedFileURL
+    let candidate = root.appendingPathComponent(name).standardizedFileURL
+
+    guard candidate.deletingLastPathComponent().path == root.path else {
+      return nil
+    }
+    return candidate.path
   }
 }
