@@ -9,8 +9,9 @@ A tiny file server written in `swift` and built by docker.
 
 #### Getting started
 ```sh
-./Scripts/deploy.sh
+docker compose up --build
 ```
+The uploads volume is mounted at `/run`, so set `VOLUME_PATH=/run` (the compose file does) to keep files across restarts.
 
 #### Endpoints
 
