@@ -61,6 +61,20 @@ final class AppTests: XCTestCase {
     XCTAssertNil(FileServerController.uploadPath(for: "escape", in: dir))
   }
 
+  func testUploadPathRejectsASymlinkWithARelativeTarget() throws {
+    let dir = try makeUploadsDir()
+    let root = URL(fileURLWithPath: dir).deletingLastPathComponent().path
+    defer { try? FileManager.default.removeItem(atPath: root) }
+
+    FileManager.default.createFile(atPath: root + "/outside.txt", contents: Data("secret".utf8))
+    try FileManager.default.createSymbolicLink(
+      atPath: dir + "/escape",
+      withDestinationPath: "../outside.txt"
+    )
+
+    XCTAssertNil(FileServerController.uploadPath(for: "escape", in: dir))
+  }
+
   func testUploadPathRejectsAnExistingDirectory() throws {
     let dir = try makeUploadsDir()
     defer { try? FileManager.default.removeItem(atPath: dir) }
