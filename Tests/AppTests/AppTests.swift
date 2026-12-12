@@ -260,6 +260,25 @@ final class AppTests: XCTestCase {
     XCTAssertTrue(FileManager.default.fileExists(atPath: "\(root)/uploads/small.bin"))
   }
 
+  func testUploadReplacesTheWholeFileWhenOverwriting() throws {
+    let (app, root) = try makeApp()
+    defer { shutdown(app, root) }
+
+    FileManager.default.createFile(
+      atPath: "\(root)/uploads/replace.bin",
+      contents: Data(String(repeating: "x", count: 100).utf8)
+    )
+
+    try app.test(.POST, "upload/replace.bin", beforeRequest: { req in
+      req.body = ByteBuffer(string: "short")
+    }, afterResponse: { res in
+      XCTAssertEqual(res.status, .ok)
+    })
+
+    let written = try String(contentsOfFile: "\(root)/uploads/replace.bin", encoding: .utf8)
+    XCTAssertEqual(written, "short")
+  }
+
   func testDownloadSendsAttachmentHeaders() throws {
     let (app, root) = try makeApp()
     defer { shutdown(app, root) }

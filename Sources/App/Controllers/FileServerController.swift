@@ -69,12 +69,15 @@ struct FileServerController {
 
     // O_NOFOLLOW makes the kernel refuse the open when the name became a
     // symlink after the containment check, so the write cannot leave the
-    // directory through a race.
+    // directory through a race. O_TRUNC drops what the file held: without it a
+    // shorter body leaves the tail of the old content behind. Truncating is
+    // safe here because a link, a directory and a file with several hard links
+    // are refused before this open.
     return req.application.fileio.openFile(
       path: filePath,
       mode: .write,
       flags: .posix(
-        flags: O_CREAT | O_NOFOLLOW,
+        flags: O_CREAT | O_TRUNC | O_NOFOLLOW,
         mode: NIOFileHandle.Flags.defaultPermissions
       ),
       eventLoop: req.eventLoop
