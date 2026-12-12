@@ -63,8 +63,7 @@ struct FileServerController {
     }
 
     let limit = self.maxUploadBytes
-    if let declared = req.headers.first(name: .contentLength).flatMap(Int.init),
-       declared > limit {
+    if self.exceedsDeclaredLimit(req.headers, limit: limit) {
       throw Abort(.payloadTooLarge)
     }
 
@@ -123,6 +122,15 @@ struct FileServerController {
       }
       return promise.futureResult
     }
+  }
+
+  /// A client that announces more than the limit is refused before a byte is
+  /// read; a chunked body is caught by the counter while it is written.
+  static func exceedsDeclaredLimit(_ headers: HTTPHeaders, limit: Int) -> Bool {
+    guard let declared = headers.first(name: .contentLength).flatMap(Int.init) else {
+      return false
+    }
+    return declared > limit
   }
 
   /// `attachment` with an ASCII fallback and an RFC 5987 `filename*`, so the

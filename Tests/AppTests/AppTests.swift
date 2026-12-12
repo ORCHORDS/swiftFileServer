@@ -233,6 +233,16 @@ final class AppTests: XCTestCase {
     XCTAssertFalse(FileManager.default.fileExists(atPath: "\(root)/uploads/big.bin"))
   }
 
+  func testDeclaredLengthIsComparedWithTheLimit() {
+    XCTAssertTrue(
+      FileServerController.exceedsDeclaredLimit(["content-length": "999999"], limit: 8)
+    )
+    XCTAssertFalse(
+      FileServerController.exceedsDeclaredLimit(["content-length": "8"], limit: 8)
+    )
+    XCTAssertFalse(FileServerController.exceedsDeclaredLimit([:], limit: 8))
+  }
+
   func testUploadKeepsAFileThatFitsTheLimit() throws {
     let (app, root) = try makeApp()
     defer { shutdown(app, root) }
