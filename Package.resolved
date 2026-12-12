@@ -176,8 +176,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/vapor/websocket-kit.git",
       "state" : {
-        "revision" : "53fe0639a98903858d0196b699720decb42aee7b",
-        "version" : "2.14.0"
+        "revision" : "0ba2f8a548e8c67e75e36069830b6ee1e2222e41",
+        "version" : "2.12.1"
       }
     }
   ],

@@ -61,6 +61,19 @@ final class AppTests: XCTestCase {
     XCTAssertNil(FileServerController.uploadPath(for: "escape", in: dir))
   }
 
+  func testUploadPathRejectsASymlinkThatStaysInsideTheUploadsDir() throws {
+    let dir = try makeUploadsDir()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+
+    FileManager.default.createFile(atPath: dir + "/target.txt", contents: Data("old".utf8))
+    try FileManager.default.createSymbolicLink(
+      atPath: dir + "/alias",
+      withDestinationPath: dir + "/target.txt"
+    )
+
+    XCTAssertNil(FileServerController.uploadPath(for: "alias", in: dir))
+  }
+
   func testUploadPathRejectsASymlinkWithARelativeTarget() throws {
     let dir = try makeUploadsDir()
     let root = URL(fileURLWithPath: dir).deletingLastPathComponent().path
@@ -111,6 +124,85 @@ final class AppTests: XCTestCase {
 
     let written = try String(contentsOfFile: "\(root)/uploads/report..pdf", encoding: .utf8)
     XCTAssertEqual(written, "hello")
+  }
+
+  func testUploadPathKeepsNamesThatOnlyLookLikeTraversal() throws {
+    let dir = try makeUploadsDir()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+
+    for name in ["\u{2025}", "\u{FF0E}\u{FF0E}", "\u{2024}\u{2024}\u{FF0F}etc", "caf\u{00E9}", "cafe\u{0301}"] {
+      XCTAssertEqual(
+        FileServerController.uploadPath(for: name, in: dir),
+        resolved(dir) + "/" + name,
+        "expected \(name) to stay a plain file name"
+      )
+    }
+  }
+
+  func testUploadPathEnforcesTheNameLengthInBytes() throws {
+    let dir = try makeUploadsDir()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+
+    let ascii = String(repeating: "a", count: 255)
+    XCTAssertEqual(FileServerController.uploadPath(for: ascii, in: dir), resolved(dir) + "/" + ascii)
+    XCTAssertNil(FileServerController.uploadPath(for: ascii + "a", in: dir))
+
+    let wide = String(repeating: "\u{65E5}", count: 85)
+    XCTAssertEqual(wide.utf8.count, 255)
+    XCTAssertEqual(FileServerController.uploadPath(for: wide, in: dir), resolved(dir) + "/" + wide)
+    XCTAssertNil(FileServerController.uploadPath(for: wide + "\u{65E5}", in: dir))
+  }
+
+  func testUploadKeepsADoubleEncodedNameInsideTheUploadsDir() throws {
+    let (app, root) = try makeApp()
+    defer { shutdown(app, root) }
+
+    try app.test(.POST, "upload/%252e%252e%252fetc%252fpasswd", beforeRequest: { req in
+      req.body = ByteBuffer(string: "hello")
+    }, afterResponse: { res in
+      XCTAssertEqual(res.status, .ok)
+    })
+
+    let written = try String(
+      contentsOfFile: "\(root)/uploads/%2e%2e%2fetc%2fpasswd",
+      encoding: .utf8
+    )
+    XCTAssertEqual(written, "hello")
+  }
+
+  func testUploadRejectsAnOverlongName() throws {
+    let (app, root) = try makeApp()
+    defer { shutdown(app, root) }
+
+    let name = String(repeating: "a", count: 256)
+    try app.test(.POST, "upload/\(name)", beforeRequest: { req in
+      req.body = ByteBuffer(string: "hello")
+    }, afterResponse: { res in
+      XCTAssertEqual(res.status, .badRequest)
+    })
+  }
+
+  func testDownloadServesAFileAndRefusesASymlinkThatLeavesTheUploadsDir() throws {
+    let (app, root) = try makeApp()
+    defer { shutdown(app, root) }
+
+    FileManager.default.createFile(
+      atPath: "\(root)/uploads/notes.txt",
+      contents: Data("hello".utf8)
+    )
+    try FileManager.default.createSymbolicLink(
+      atPath: "\(root)/uploads/escape",
+      withDestinationPath: "/etc/passwd"
+    )
+
+    try app.test(.GET, "download/notes.txt", afterResponse: { res in
+      XCTAssertEqual(res.status, .ok)
+      XCTAssertEqual(res.body.string, "hello")
+    })
+
+    try app.test(.GET, "download/escape", afterResponse: { res in
+      XCTAssertEqual(res.status, .notFound)
+    })
   }
 
   private func makeUploadsDir() throws -> String {
