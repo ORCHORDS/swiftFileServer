@@ -28,8 +28,12 @@ struct FileServerController {
     guard let fileName = req.parameters.get("file") else {
       throw Abort(.badRequest)
     }
+
+    guard let safeName = sanitizedFileName(fileName) else {
+      throw Abort(.badRequest)
+    }
     
-    let filePath = req.application.uploadsDir() + fileName
+    let filePath = req.application.uploadsDir() + safeName
     return req.application.fileio.openFile(
       path: filePath,
       mode: .write,
@@ -59,5 +63,17 @@ struct FileServerController {
       }
       return promise.futureResult
     }
+  }
+
+  /// A name that can only ever land inside the uploads directory: no path
+  /// separators and no parent references. The download side is already safe
+  /// because it only serves names that exist in the directory listing.
+  static func sanitizedFileName(_ name: String) -> String? {
+    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    guard !trimmed.contains("/"), !trimmed.contains("\\") else { return nil }
+    guard !trimmed.contains("..") else { return nil }
+    guard trimmed != "." else { return nil }
+    return trimmed
   }
 }

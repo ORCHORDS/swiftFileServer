@@ -11,4 +11,19 @@ final class AppTests: XCTestCase {
       XCTAssertEqual(res.status, .ok)
     })
   }
+
+  func testSanitizedFileNameKeepsPlainNames() {
+    XCTAssertEqual(FileServerController.sanitizedFileName("report.pdf"), "report.pdf")
+    XCTAssertEqual(FileServerController.sanitizedFileName("  spaced.txt  "), "spaced.txt")
+  }
+
+  func testSanitizedFileNameRejectsPathsOutsideTheUploadsDir() {
+    XCTAssertNil(FileServerController.sanitizedFileName("../../etc/passwd"))
+    XCTAssertNil(FileServerController.sanitizedFileName("..%2F..%2Fsecret"))
+    XCTAssertNil(FileServerController.sanitizedFileName("nested/file.txt"))
+    XCTAssertNil(FileServerController.sanitizedFileName("nested\\file.txt"))
+    XCTAssertNil(FileServerController.sanitizedFileName(".."))
+    XCTAssertNil(FileServerController.sanitizedFileName("."))
+    XCTAssertNil(FileServerController.sanitizedFileName(""))
+  }
 }
