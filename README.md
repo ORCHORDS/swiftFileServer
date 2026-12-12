@@ -25,4 +25,6 @@ The uploads volume is mounted at `/run`, so set `VOLUME_PATH=/run` (the compose 
 
 An upload may hold `MAX_UPLOAD_BYTES` bytes (100 MB by default). A body over the limit is answered with `413` and nothing is left on disk.
 
-`GET /download/:file` applies the same name check, answers `404` for a name that is not a plain file inside the uploads directory, and sends `Content-Disposition: attachment` with `X-Content-Type-Options: nosniff`, so an uploaded HTML or SVG file is saved instead of rendered on this origin.
+`MAX_STORAGE_BYTES` caps what the whole uploads directory may hold; an upload that would cross it is answered with `507` and nothing is left on disk. Without the variable there is no total cap. A request that carries both `Content-Length` and `Transfer-Encoding` is answered with `400`.
+
+`GET /download/:file` applies the same name check, answers `404` for a name that is not a plain file inside the uploads directory, and sends `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox; default-src 'none'`, so an uploaded HTML or SVG file is saved instead of rendered on this origin.

@@ -294,6 +294,10 @@ final class AppTests: XCTestCase {
       let disposition = res.headers.first(name: .contentDisposition) ?? ""
       XCTAssertTrue(disposition.hasPrefix("attachment; filename=\"page.html\""))
       XCTAssertTrue(disposition.contains("filename*=UTF-8''page.html"))
+      XCTAssertEqual(
+        res.headers.first(name: "Content-Security-Policy"),
+        "sandbox; default-src 'none'"
+      )
     })
   }
 
@@ -304,6 +308,72 @@ final class AppTests: XCTestCase {
     XCTAssertFalse(value.contains("\n"))
     XCTAssertTrue(value.hasPrefix("attachment; filename=\"a_bc_.txt\""))
     XCTAssertTrue(value.contains("filename*=UTF-8''a%22bc%C3%A9.txt"))
+  }
+
+  func testAmbiguousFramingIsRecognised() {
+    XCTAssertTrue(
+      FileServerController.hasAmbiguousFraming([
+        "content-length": "5", "transfer-encoding": "chunked",
+      ])
+    )
+    XCTAssertFalse(FileServerController.hasAmbiguousFraming(["content-length": "5"]))
+    XCTAssertFalse(FileServerController.hasAmbiguousFraming(["transfer-encoding": "chunked"]))
+    XCTAssertFalse(FileServerController.hasAmbiguousFraming([:]))
+  }
+
+  func testUploadRejectsAFileThatWouldExceedTheStorageQuota() throws {
+    let (app, root) = try makeApp()
+    defer { shutdown(app, root) }
+
+    FileManager.default.createFile(
+      atPath: "\(root)/uploads/kept.bin",
+      contents: Data(String(repeating: "x", count: 10).utf8)
+    )
+
+    let previous = FileServerController.maxStorageBytes
+    FileServerController.maxStorageBytes = 16
+    defer { FileServerController.maxStorageBytes = previous }
+
+    try app.test(.POST, "upload/extra.bin", beforeRequest: { req in
+      req.body = ByteBuffer(string: String(repeating: "y", count: 10))
+    }, afterResponse: { res in
+      XCTAssertEqual(res.status, .insufficientStorage)
+    })
+
+    XCTAssertFalse(FileManager.default.fileExists(atPath: "\(root)/uploads/extra.bin"))
+  }
+
+  func testUploadKeepsAFileThatFitsTheStorageQuota() throws {
+    let (app, root) = try makeApp()
+    defer { shutdown(app, root) }
+
+    FileManager.default.createFile(
+      atPath: "\(root)/uploads/kept.bin",
+      contents: Data(String(repeating: "x", count: 10).utf8)
+    )
+
+    let previous = FileServerController.maxStorageBytes
+    FileServerController.maxStorageBytes = 16
+    defer { FileServerController.maxStorageBytes = previous }
+
+    try app.test(.POST, "upload/extra.bin", beforeRequest: { req in
+      req.body = ByteBuffer(string: String(repeating: "y", count: 6))
+    }, afterResponse: { res in
+      XCTAssertEqual(res.status, .ok)
+    })
+
+    XCTAssertTrue(FileManager.default.fileExists(atPath: "\(root)/uploads/extra.bin"))
+  }
+
+  func testUsedBytesCountsTheRegularFilesOfTheDirectory() throws {
+    let dir = try makeUploadsDir()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+
+    FileManager.default.createFile(atPath: dir + "/a.bin", contents: Data(repeating: 0, count: 7))
+    FileManager.default.createFile(atPath: dir + "/b.bin", contents: Data(repeating: 0, count: 5))
+    try FileManager.default.createSymbolicLink(atPath: dir + "/c", withDestinationPath: "/etc/passwd")
+
+    XCTAssertEqual(FileServerController.usedBytes(in: dir), 12)
   }
 
   private func makeUploadsDir() throws -> String {

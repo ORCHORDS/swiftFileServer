@@ -19,6 +19,12 @@ struct FileServerController {
   static var maxUploadBytes: Int =
     Environment.get("MAX_UPLOAD_BYTES").flatMap(Int.init) ?? 100 * 1024 * 1024
 
+  /// Bytes the whole uploads directory may hold, or nil when no quota is set.
+  /// A per-file cap does not stop many files from filling the volume, so
+  /// `MAX_STORAGE_BYTES` turns on the total; the directory is flat, because a
+  /// name can never hold a separator, so one listing measures it.
+  static var maxStorageBytes: Int? = Environment.get("MAX_STORAGE_BYTES").flatMap(Int.init)
+
   static func downloads(req: Request) async throws -> [String] {
     return try FileManager.default.contentsOfDirectory(
       atPath: req.application.uploadsDir()
@@ -47,6 +53,10 @@ struct FileServerController {
       value: self.contentDisposition(for: upload)
     )
     response.headers.replaceOrAdd(name: "X-Content-Type-Options", value: "nosniff")
+    response.headers.replaceOrAdd(
+      name: "Content-Security-Policy",
+      value: "sandbox; default-src 'none'"
+    )
     return response
   }
 
@@ -62,9 +72,20 @@ struct FileServerController {
       throw Abort(.badRequest)
     }
 
+    // A request that carries both framing headers can be read two ways by a
+    // proxy and by this server (RFC 9112 section 6.1), so it is refused.
+    if self.hasAmbiguousFraming(req.headers) {
+      throw Abort(.badRequest)
+    }
+
     let limit = self.maxUploadBytes
     if self.exceedsDeclaredLimit(req.headers, limit: limit) {
       throw Abort(.payloadTooLarge)
+    }
+
+    let used = self.maxStorageBytes.map { _ in self.usedBytes(in: req.application.uploadsDir()) } ?? 0
+    if let quota = self.maxStorageBytes, used >= quota {
+      throw Abort(.insufficientStorage)
     }
 
     // O_NOFOLLOW makes the kernel refuse the open when the name became a
@@ -105,6 +126,9 @@ struct FileServerController {
             if written > limit {
               return req.eventLoop.submit { fail(Abort(.payloadTooLarge)) }
             }
+            if let quota = self.maxStorageBytes, used + written > quota {
+              return req.eventLoop.submit { fail(Abort(.insufficientStorage)) }
+            }
             return req.application.fileio.write(
               fileHandle: fileHandle,
               buffer: buffer,
@@ -124,6 +148,23 @@ struct FileServerController {
         }
       }
       return promise.futureResult
+    }
+  }
+
+  static func hasAmbiguousFraming(_ headers: HTTPHeaders) -> Bool {
+    headers.contains(name: .contentLength) && headers.contains(name: .transferEncoding)
+  }
+
+  /// Bytes the regular files of a flat directory hold.
+  static func usedBytes(in directory: String) -> Int {
+    guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory) else {
+      return 0
+    }
+    return names.reduce(0) { total, name in
+      let attributes = try? FileManager.default.attributesOfItem(atPath: directory + name)
+      guard attributes?[.type] as? FileAttributeType == .typeRegular,
+            let size = attributes?[.size] as? NSNumber else { return total }
+      return total + size.intValue
     }
   }
 
