@@ -13,31 +13,65 @@ final class AppTests: XCTestCase {
     })
   }
 
-  func testUploadPathKeepsPlainNames() {
+  func testUploadPathKeepsPlainNames() throws {
+    let dir = try makeUploadsDir()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+
     XCTAssertEqual(
-      FileServerController.uploadPath(for: "report.pdf", in: "/tmp/uploads/"),
-      "/tmp/uploads/report.pdf"
+      FileServerController.uploadPath(for: "report.pdf", in: dir),
+      resolved(dir) + "/report.pdf"
     )
   }
 
-  func testUploadPathKeepsDoubleDotsInsideTheName() {
+  func testUploadPathKeepsDoubleDotsInsideTheName() throws {
+    let dir = try makeUploadsDir()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+
     XCTAssertEqual(
-      FileServerController.uploadPath(for: "report..pdf", in: "/tmp/uploads/"),
-      "/tmp/uploads/report..pdf"
+      FileServerController.uploadPath(for: "report..pdf", in: dir),
+      resolved(dir) + "/report..pdf"
     )
     XCTAssertEqual(
-      FileServerController.uploadPath(for: "v1..2.zip", in: "/tmp/uploads/"),
-      "/tmp/uploads/v1..2.zip"
+      FileServerController.uploadPath(for: "v1..2.zip", in: dir),
+      resolved(dir) + "/v1..2.zip"
     )
   }
 
-  func testUploadPathRejectsAnythingOutsideTheUploadsDir() {
-    XCTAssertNil(FileServerController.uploadPath(for: "../../etc/passwd", in: "/tmp/uploads/"))
-    XCTAssertNil(FileServerController.uploadPath(for: "nested/file.txt", in: "/tmp/uploads/"))
-    XCTAssertNil(FileServerController.uploadPath(for: "..", in: "/tmp/uploads/"))
-    XCTAssertNil(FileServerController.uploadPath(for: ".", in: "/tmp/uploads/"))
-    XCTAssertNil(FileServerController.uploadPath(for: "", in: "/tmp/uploads/"))
-    XCTAssertNil(FileServerController.uploadPath(for: "/etc/passwd", in: "/tmp/uploads/"))
+  func testUploadPathRejectsAnythingOutsideTheUploadsDir() throws {
+    let dir = try makeUploadsDir()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+
+    XCTAssertNil(FileServerController.uploadPath(for: "../../etc/passwd", in: dir))
+    XCTAssertNil(FileServerController.uploadPath(for: "nested/file.txt", in: dir))
+    XCTAssertNil(FileServerController.uploadPath(for: "/etc/passwd", in: dir))
+    XCTAssertNil(FileServerController.uploadPath(for: "..", in: dir))
+    XCTAssertNil(FileServerController.uploadPath(for: ".", in: dir))
+    XCTAssertNil(FileServerController.uploadPath(for: "", in: dir))
+  }
+
+  func testUploadPathRejectsASymlinkThatLeavesTheUploadsDir() throws {
+    let dir = try makeUploadsDir()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+
+    try FileManager.default.createSymbolicLink(
+      atPath: dir + "/escape",
+      withDestinationPath: "/etc/passwd"
+    )
+
+    XCTAssertNil(FileServerController.uploadPath(for: "escape", in: dir))
+  }
+
+  func testUploadPathRejectsAnExistingDirectory() throws {
+    let dir = try makeUploadsDir()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+
+    try FileManager.default.createDirectory(
+      atPath: dir + "/folder",
+      withIntermediateDirectories: true
+    )
+
+    XCTAssertNil(FileServerController.uploadPath(for: "folder", in: dir))
+    XCTAssertNil(FileServerController.uploadPath(for: "folder/", in: dir))
   }
 
   func testUploadRejectsPathTraversal() throws {
@@ -63,6 +97,17 @@ final class AppTests: XCTestCase {
 
     let written = try String(contentsOfFile: "\(root)/uploads/report..pdf", encoding: .utf8)
     XCTAssertEqual(written, "hello")
+  }
+
+  private func makeUploadsDir() throws -> String {
+    let dir = FileManager.default.temporaryDirectory
+      .appendingPathComponent(UUID().uuidString).path + "/uploads/"
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    return dir
+  }
+
+  private func resolved(_ dir: String) -> String {
+    URL(fileURLWithPath: dir).standardizedFileURL.resolvingSymlinksInPath().path
   }
 
   private func makeApp() throws -> (Application, String) {

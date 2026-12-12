@@ -69,17 +69,30 @@ struct FileServerController {
 
   /// Canonicalizes `name` against `uploadsDir` and returns it only when it lands
   /// directly inside that directory, so `report..pdf` is kept while `..`, `.`,
-  /// `../../etc/passwd` and `nested/file.txt` are refused. The name is used
-  /// exactly as given: no trimming, so a name is never silently renamed.
+  /// `../../etc/passwd`, `nested/file.txt` and a symlink that leaves the
+  /// directory are refused. The name is used exactly as given: no trimming, so
+  /// a name is never silently renamed.
   static func uploadPath(for name: String, in uploadsDir: String) -> String? {
     guard !name.isEmpty, !name.contains("\0") else { return nil }
 
-    let root = URL(fileURLWithPath: uploadsDir).standardizedFileURL
-    let candidate = root.appendingPathComponent(name).standardizedFileURL
+    let root = URL(fileURLWithPath: uploadsDir)
+      .standardizedFileURL
+      .resolvingSymlinksInPath()
+    let candidate = root
+      .appendingPathComponent(name)
+      .standardizedFileURL
+      .resolvingSymlinksInPath()
 
     guard candidate.deletingLastPathComponent().path == root.path else {
       return nil
     }
+
+    var isDirectory: ObjCBool = false
+    if FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDirectory),
+       isDirectory.boolValue {
+      return nil
+    }
+
     return candidate.path
   }
 }
