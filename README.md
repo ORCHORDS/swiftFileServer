@@ -21,6 +21,8 @@ The uploads volume is mounted at `/run`, so set `VOLUME_PATH=/run` (the compose 
 |GET|/download/file.x|[HTTPStatus]|
 |POST|/upload/file.x|[HTTPStatus]|
 
-`POST /upload/:file` stores the body as `:file` directly inside the uploads directory. A name that would land anywhere else is answered with `400`: `..`, `.`, `../../etc/passwd`, `nested/file.txt`, a symlink, an existing directory, or a name longer than 255 bytes. Names that only contain double dots, such as `report..pdf`, are accepted, and a name is stored exactly as sent (no trimming, no Unicode normalization).
+`POST /upload/:file` stores the body as `:file` directly inside the uploads directory. A name that would land anywhere else is answered with `400`: `..`, `.`, `../../etc/passwd`, `nested/file.txt`, a symlink, a directory or any other entry that is not a plain file, a file with more than one hard link, or a name longer than 255 bytes. Names that only contain double dots, such as `report..pdf`, are accepted, and a name is stored exactly as sent (no trimming, no Unicode normalization).
 
-`GET /download/:file` applies the same check and answers `404` for a name that is not a plain file inside the uploads directory.
+An upload may hold `MAX_UPLOAD_BYTES` bytes (100 MB by default). A body over the limit is answered with `413` and nothing is left on disk.
+
+`GET /download/:file` applies the same name check, answers `404` for a name that is not a plain file inside the uploads directory, and sends `Content-Disposition: attachment` with `X-Content-Type-Options: nosniff`, so an uploaded HTML or SVG file is saved instead of rendered on this origin.

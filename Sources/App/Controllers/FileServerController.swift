@@ -3,6 +3,7 @@ import Glibc
 #else
 import Darwin
 #endif
+import Foundation
 import NIOCore
 import Vapor
 
@@ -12,6 +13,11 @@ struct FileServerController {
   /// (255 bytes on ext4, XFS, Btrfs and ZFS), otherwise the open fails with
   /// ENAMETOOLONG and the request ends as a 500.
   static let maxNameBytes = 255
+
+  /// Bytes one upload may hold. A streamed body has no limit of its own, so the
+  /// handler enforces this one; `MAX_UPLOAD_BYTES` overrides the default.
+  static var maxUploadBytes: Int =
+    Environment.get("MAX_UPLOAD_BYTES").flatMap(Int.init) ?? 100 * 1024 * 1024
 
   static func downloads(req: Request) async throws -> [String] {
     return try FileManager.default.contentsOfDirectory(
@@ -35,7 +41,13 @@ struct FileServerController {
       throw Abort(.notFound)
     }
 
-    return req.fileio.streamFile(at: filePath)
+    let response = req.fileio.streamFile(at: filePath)
+    response.headers.replaceOrAdd(
+      name: .contentDisposition,
+      value: self.contentDisposition(for: upload)
+    )
+    response.headers.replaceOrAdd(name: "X-Content-Type-Options", value: "nosniff")
+    return response
   }
 
   static func upload(req: Request) throws -> EventLoopFuture<HTTPStatus> {
@@ -48,6 +60,12 @@ struct FileServerController {
       in: req.application.uploadsDir()
     ) else {
       throw Abort(.badRequest)
+    }
+
+    let limit = self.maxUploadBytes
+    if let declared = req.headers.first(name: .contentLength).flatMap(Int.init),
+       declared > limit {
+      throw Abort(.payloadTooLarge)
     }
 
     // O_NOFOLLOW makes the kernel refuse the open when the name became a
@@ -63,23 +81,43 @@ struct FileServerController {
       eventLoop: req.eventLoop
     ).flatMap { fileHandle in
       let promise = req.eventLoop.makePromise(of: HTTPStatus.self)
+      var written = 0
+      var completed = false
+
+      func fail(_ error: Error) {
+        guard !completed else { return }
+        completed = true
+        promise.fail(error)
+        // Close first, then drop what was written, so a refused upload leaves
+        // nothing behind for a client to repeat until the disk is full.
+        _ = req.eventLoop.submit {
+          try? fileHandle.close()
+          try? FileManager.default.removeItem(atPath: filePath)
+        }
+      }
+
       req.body.drain { part in
         switch part {
           case .buffer(let buffer):
+            written += buffer.readableBytes
+            if written > limit {
+              return req.eventLoop.submit { fail(Abort(.payloadTooLarge)) }
+            }
             return req.application.fileio.write(
               fileHandle: fileHandle,
               buffer: buffer,
               eventLoop: req.eventLoop
-            )
-          case .error(let error):
-            return req.eventLoop.submit {
-              promise.fail(error)
-              try fileHandle.close()
+            ).flatMapError { error in
+              req.eventLoop.submit { fail(error) }
             }
+          case .error(let error):
+            return req.eventLoop.submit { fail(error) }
           case .end:
             return req.eventLoop.submit {
+              guard !completed else { return }
+              completed = true
               promise.succeed(.ok)
-              try fileHandle.close()
+              try? fileHandle.close()
             }
         }
       }
@@ -87,12 +125,31 @@ struct FileServerController {
     }
   }
 
+  /// `attachment` with an ASCII fallback and an RFC 5987 `filename*`, so the
+  /// browser saves the file instead of rendering it. Control characters and
+  /// quotes are dropped from the fallback, which keeps a name from breaking the
+  /// header apart.
+  static func contentDisposition(for name: String) -> String {
+    let safe = String(name.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F })
+    let fallback = String(safe.unicodeScalars.map { scalar -> Character in
+      if scalar.value > 0x7E || scalar == "\"" || scalar == "\\" { return "_" }
+      return Character(scalar)
+    })
+    let encoded = safe.utf8.map { byte -> String in
+      let isAttributeCharacter =
+        (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x5A)
+        || (byte >= 0x61 && byte <= 0x7A) || "!#$&+-.^_`|~".utf8.contains(byte)
+      return isAttributeCharacter ? String(UnicodeScalar(byte)) : String(format: "%%%02X", byte)
+    }.joined()
+    return "attachment; filename=\"\(fallback)\"; filename*=UTF-8''\(encoded)"
+  }
+
   /// Canonicalizes `name` against `uploadsDir` and returns it only when it lands
-  /// directly inside that directory, so `report..pdf` is kept while `..`, `.`,
-  /// `../../etc/passwd`, `nested/file.txt`, a symlink, an existing directory and
-  /// an overlong name are refused. The name is used
-  /// exactly as given: no trimming and no Unicode normalization, so a name is
-  /// never silently renamed.
+  /// directly inside that directory as a plain file, so `report..pdf` is kept
+  /// while `..`, `.`, `../../etc/passwd`, `nested/file.txt`, a link, a directory,
+  /// a file with several hard links and an overlong name are refused. The name
+  /// is used exactly as given: no trimming and no Unicode normalization, so a
+  /// name is never silently renamed.
   static func uploadPath(for name: String, in uploadsDir: String) -> String? {
     guard !name.isEmpty, !name.contains("\0") else { return nil }
 
@@ -101,13 +158,17 @@ struct FileServerController {
       .resolvingSymlinksInPath()
     let joined = root.path + "/" + name
 
-    // A link in the uploads directory is refused outright, before any
-    // resolution: `resolvingSymlinksInPath` leaves a relative link unresolved
-    // on older Foundation (Swift 5.6 on Ubuntu 20.04) and resolves an absolute
-    // one to its target, and `attributesOfItem` does not traverse the link.
-    if let attributes = try? FileManager.default.attributesOfItem(atPath: joined),
-       attributes[.type] as? FileAttributeType == .typeSymbolicLink {
-      return nil
+    // The entry is inspected before any resolution: `resolvingSymlinksInPath`
+    // leaves a relative link unresolved on older Foundation (Swift 5.6 on
+    // Ubuntu 20.04) and resolves an absolute one to its target, and
+    // `attributesOfItem` does not traverse the link. Only a regular file with a
+    // single name is written to, because `O_NOFOLLOW` does not stop a hard link
+    // from carrying the write to another file.
+    if let attributes = try? FileManager.default.attributesOfItem(atPath: joined) {
+      guard attributes[.type] as? FileAttributeType == .typeRegular else { return nil }
+      if let links = attributes[.referenceCount] as? NSNumber, links.intValue > 1 {
+        return nil
+      }
     }
 
     let candidate = URL(fileURLWithPath: joined)
@@ -119,12 +180,6 @@ struct FileServerController {
     }
 
     guard candidate.lastPathComponent.utf8.count <= self.maxNameBytes else {
-      return nil
-    }
-
-    var isDirectory: ObjCBool = false
-    if FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDirectory),
-       isDirectory.boolValue {
       return nil
     }
 

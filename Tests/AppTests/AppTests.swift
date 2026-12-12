@@ -205,6 +205,78 @@ final class AppTests: XCTestCase {
     })
   }
 
+  func testUploadPathRejectsAFileWithSeveralHardLinks() throws {
+    let dir = try makeUploadsDir()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+
+    FileManager.default.createFile(atPath: dir + "/shared.txt", contents: Data("old".utf8))
+    try FileManager.default.linkItem(atPath: dir + "/shared.txt", toPath: dir + "/alias.txt")
+
+    XCTAssertNil(FileServerController.uploadPath(for: "alias.txt", in: dir))
+    XCTAssertNil(FileServerController.uploadPath(for: "shared.txt", in: dir))
+  }
+
+  func testUploadRejectsABodyOverTheLimitAndLeavesNoFile() throws {
+    let (app, root) = try makeApp()
+    defer { shutdown(app, root) }
+
+    let previous = FileServerController.maxUploadBytes
+    FileServerController.maxUploadBytes = 8
+    defer { FileServerController.maxUploadBytes = previous }
+
+    try app.test(.POST, "upload/big.bin", beforeRequest: { req in
+      req.body = ByteBuffer(string: String(repeating: "a", count: 64))
+    }, afterResponse: { res in
+      XCTAssertEqual(res.status, .payloadTooLarge)
+    })
+
+    XCTAssertFalse(FileManager.default.fileExists(atPath: "\(root)/uploads/big.bin"))
+  }
+
+  func testUploadKeepsAFileThatFitsTheLimit() throws {
+    let (app, root) = try makeApp()
+    defer { shutdown(app, root) }
+
+    let previous = FileServerController.maxUploadBytes
+    FileServerController.maxUploadBytes = 64
+    defer { FileServerController.maxUploadBytes = previous }
+
+    try app.test(.POST, "upload/small.bin", beforeRequest: { req in
+      req.body = ByteBuffer(string: String(repeating: "a", count: 64))
+    }, afterResponse: { res in
+      XCTAssertEqual(res.status, .ok)
+    })
+
+    XCTAssertTrue(FileManager.default.fileExists(atPath: "\(root)/uploads/small.bin"))
+  }
+
+  func testDownloadSendsAttachmentHeaders() throws {
+    let (app, root) = try makeApp()
+    defer { shutdown(app, root) }
+
+    FileManager.default.createFile(
+      atPath: "\(root)/uploads/page.html",
+      contents: Data("<script>alert(1)</script>".utf8)
+    )
+
+    try app.test(.GET, "download/page.html", afterResponse: { res in
+      XCTAssertEqual(res.status, .ok)
+      XCTAssertEqual(res.headers.first(name: "X-Content-Type-Options"), "nosniff")
+      let disposition = res.headers.first(name: .contentDisposition) ?? ""
+      XCTAssertTrue(disposition.hasPrefix("attachment; filename=\"page.html\""))
+      XCTAssertTrue(disposition.contains("filename*=UTF-8''page.html"))
+    })
+  }
+
+  func testContentDispositionKeepsAHostileNameInsideTheHeader() {
+    let value = FileServerController.contentDisposition(for: "a\"b\r\nc\u{00E9}.txt")
+
+    XCTAssertFalse(value.contains("\r"))
+    XCTAssertFalse(value.contains("\n"))
+    XCTAssertTrue(value.hasPrefix("attachment; filename=\"a_bc_.txt\""))
+    XCTAssertTrue(value.contains("filename*=UTF-8''a%22bc%C3%A9.txt"))
+  }
+
   private func makeUploadsDir() throws -> String {
     let dir = FileManager.default.temporaryDirectory
       .appendingPathComponent(UUID().uuidString).path + "/uploads/"
